@@ -51,6 +51,19 @@ use std::ops::DerefMut;
 // Set to false to build a plugin without coherence-miss tracking (used to measure its overhead).
 const TRACK_COHERENCE_MISSES: bool = true;
 
+/// Gives each per-core entry its own pair of host cache lines (128 B, since
+/// Haswell's adjacent-line prefetcher fetches lines in pairs), so cores that
+/// update their own entry no longer invalidate a neighbour's (false sharing).
+#[repr(align(128))]
+pub(crate) struct CachePadded<T>(T);
+
+impl<T> std::ops::Deref for CachePadded<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 #[cfg(test)]
 mod debug_tests;
 // #[cfg(test)]
@@ -91,9 +104,9 @@ pub struct ParallelMemoryHierarchy<
 
     agt: ParallelAGT<CORE_COUNT, N_ACC, N_FILTER, N_BLK>,
     pht: ParallelPHT<CORE_COUNT, PHT_SETS, PHT_WAYS, N_BLK, ROT, SEP_RDWR, SAT_CNT, PERFECT_PHT>,
-    pf_blocks: [SpinMutex<HashSet<u64>>; CORE_COUNT],
-    pf_stats: [SpinMutex<(usize, usize, usize)>; CORE_COUNT], // (total, useless, useful)
-    coh_marks: Box<[SpinMutex<HashSet<u64>>]>, // per private cache id: blocks invalidated by another core's write
+    pf_blocks: [CachePadded<SpinMutex<HashSet<u64>>>; CORE_COUNT],
+    pf_stats: [CachePadded<SpinMutex<(usize, usize, usize)>>; CORE_COUNT], // (total, useless, useful)
+    coh_marks: Box<[CachePadded<SpinMutex<HashSet<u64>>>]>, // per private cache id: blocks invalidated by another core's write
 
     shared_cache: SCache,
 }
@@ -199,9 +212,9 @@ impl<
                 SAT_CNT,
                 PERFECT_PHT,
             >::new(),
-            pf_blocks: std::array::from_fn(|_| SpinMutex::new(HashSet::new())),
-            pf_stats: std::array::from_fn(|_| SpinMutex::new((0, 0, 0))), // (total, useless, useful)
-            coh_marks: (0..2 * CORE_COUNT).map(|_| SpinMutex::new(HashSet::new())).collect(),
+            pf_blocks: std::array::from_fn(|_| CachePadded(SpinMutex::new(HashSet::new()))),
+            pf_stats: std::array::from_fn(|_| CachePadded(SpinMutex::new((0, 0, 0)))), // (total, useless, useful)
+            coh_marks: (0..2 * CORE_COUNT).map(|_| CachePadded(SpinMutex::new(HashSet::new()))).collect(),
         }
     }
 
